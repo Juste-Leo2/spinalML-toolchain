@@ -82,6 +82,19 @@ jobs:
           git clone --depth 1 --branch "${{ inputs.nextpnr_ref }}" --recurse-submodules \
             https://github.com/Juste-Leo2/nextpnr.git nextpnr-src
 
+          # Avoid boost::bad_lexical_cast on non-English Windows locales (e.g. fr-FR decimal ',').
+          "$APICULA_PY" - <<'PYEOF'
+          from pathlib import Path
+          p = Path("nextpnr-src/common/kernel/command.cc")
+          txt = p.read_text(encoding="utf-8")
+          old1 = 'std::locale loc("");'
+          new1 = 'std::locale loc = std::locale::classic();'
+          old2 = 'setlocale(LC_ALL, ".UTF-8");'
+          new2 = 'setlocale(LC_ALL, ".UTF-8");\n    setlocale(LC_NUMERIC, "C");'
+          assert old1 in txt and old2 in txt, "Expected locale lines not found in command.cc"
+          p.write_text(txt.replace(old1, new1, 1).replace(old2, new2, 1), encoding="utf-8")
+          PYEOF
+
           cmake -S nextpnr-src -B nextpnr-src/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DARCH=himbaechel \
