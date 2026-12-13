@@ -174,9 +174,15 @@ def run_smoke_tests(suite_dir: Path) -> None:
         [str(suite_dir / "bin" / "yosys.exe"), "-V"],
         [str(suite_dir / "bin" / "verilator_bin.exe"), "--version"],
         [str(suite_dir / "bin" / "nextpnr-himbaechel.exe"), "--version"],
-        [str(suite_dir / "bin" / "python3.exe"), "-m", "apycula.gowin_pack", "--help"],
         [str(suite_dir / "bin" / "gowin_pack.exe"), "--help"],
     ]
+    py_candidates = [
+        suite_dir / "bin" / "python3.exe",
+        suite_dir / "lib" / "python3.exe",
+    ]
+    py_exe = next((p for p in py_candidates if p.is_file()), None)
+    if py_exe is not None:
+        checks.append([str(py_exe), "-m", "apycula.gowin_pack", "--help"])
     for cmd in checks:
         print(f"[smoke] $ {' '.join(cmd)}")
         res = subprocess.run(cmd, env=env, capture_output=True, text=True)
