@@ -114,10 +114,12 @@ def install_apicula(suite_dir: Path, apicula_repo: str, apicula_ref: str) -> Non
             print(f"[apicula] Backed up {len(msgpacks)} *.msgpack.xz chipdb files")
 
     # Remove existing apycula package & dist-info so no stale Python files remain.
-    for stale in list(site_packages.glob("apycula*")) + list(site_packages.glob("Apycula*")):
+    for stale in sorted(site_packages.iterdir()):
+        if not stale.name.lower().startswith("apycula"):
+            continue
         if stale.is_dir():
             shutil.rmtree(stale)
-        else:
+        elif stale.exists():
             stale.unlink()
 
     uv_bin = shutil.which("uv")
