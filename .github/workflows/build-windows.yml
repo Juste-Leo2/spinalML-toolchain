@@ -50,6 +50,13 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Prepare Apicula Python env (for nextpnr chipdb)
+        run: |
+          uv venv .apicula-venv
+          uv pip install --python .apicula-venv/Scripts/python.exe "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
 
       - name: Set up MSYS2 UCRT64 (for nextpnr-himbaechel)
         uses: msys2/setup-msys2@v2
@@ -63,15 +70,12 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-boost
             mingw-w64-ucrt-x86_64-eigen3
-            mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-python-pip
 
       - name: Build nextpnr-himbaechel (ddr3-clean)
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          python -m venv /tmp/apicula-venv
-          /tmp/apicula-venv/bin/pip install --no-cache-dir "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+          APICULA_PY="$(cygpath -m "$PWD/.apicula-venv/Scripts/python.exe")"
 
           git clone --depth 1 --branch "${{ inputs.nextpnr_ref }}" --recurse-submodules \
             https://github.com/Juste-Leo2/nextpnr.git nextpnr-src
@@ -83,7 +87,7 @@ jobs:
             -DBUILD_GUI=OFF \
             -DBUILD_PYTHON=OFF \
             -DBoost_USE_STATIC_LIBS=ON \
-            -DPython3_EXECUTABLE=/tmp/apicula-venv/bin/python.exe \
+            -DPython3_EXECUTABLE="$APICULA_PY" \
             -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++"
 
           cmake --build nextpnr-src/build --target nextpnr-himbaechel -j"$(nproc)"
