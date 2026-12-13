@@ -41,12 +41,12 @@ PREFIXES = (
 
 
 def curl_json(url: str, headers: list[str] | None = None) -> dict:
-    cmd = ["curl.exe", "-fsSL", "--http1.1", "--retry", "5", "--retry-delay", "2"]
+    cmd = ["curl.exe", "-fsSL", "--http1.1", "--retry", "5", "--retry-delay", "2", "--retry-all-errors"]
     for h in headers or []:
         cmd.extend(["-H", h])
     cmd.append(url)
-    out = subprocess.check_output(cmd, text=True)
-    return json.loads(out)
+    out = subprocess.check_output(cmd)
+    return json.loads(out.decode("utf-8"))
 
 
 def find_gowin_layer(repo: str, tag: str) -> tuple[str, str]:
@@ -95,6 +95,7 @@ def download_and_extract_gowin_data(repo: str, tag: str, gowin_dir: Path) -> Non
             "5",
             "--retry-delay",
             "2",
+            "--retry-all-errors",
             "-H",
             f"Authorization: Bearer {tok}",
             "-o",
@@ -146,7 +147,7 @@ def build_one(python_exe: Path, gowin_dir: Path, out_dir: Path, device: str) -> 
         "-o",
         str(out_file),
     ]
-    res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0 or not out_file.is_file():
         raise RuntimeError(
             f"chipdb_builder failed for {device} (rc={res.returncode}):\n"

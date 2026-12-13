@@ -236,7 +236,7 @@ def run_smoke_tests(suite_dir: Path) -> None:
         checks.append([str(py_exe), "-m", "apycula.gowin_pack", "--help"])
     for cmd in checks:
         print(f"[smoke] $ {' '.join(cmd)}")
-        res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             print(res.stdout)
             print(res.stderr, file=sys.stderr)
@@ -287,7 +287,7 @@ def run_smoke_tests(suite_dir: Path) -> None:
         ]
         for cmd in (pnr_cmd, pack_cmd):
             print(f"[smoke] $ {' '.join(cmd)}")
-            res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if res.returncode != 0:
                 print(res.stdout)
                 print(res.stderr, file=sys.stderr)
