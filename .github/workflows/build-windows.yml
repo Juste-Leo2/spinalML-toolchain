@@ -1,0 +1,115 @@
+name: Build Windows Toolchain
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag / version suffix (e.g. 2026-12-12-ddr3)"
+        required: true
+        default: "2026-12-12-ddr3"
+      yosys_suite_rel:
+        description: "Base oss-cad-suite release (for Yosys)"
+        required: true
+        default: "2026-12-12"
+      verilator_suite_rel:
+        description: "oss-cad-suite release (for Verilator 5.0)"
+        required: true
+        default: "2026-09-06"
+      apicula_ref:
+        description: "Juste-Leo2/apicula branch or tag"
+        required: true
+        default: "ddr3-clean"
+      nextpnr_ref:
+        description: "Juste-Leo2/nextpnr branch or tag"
+        required: true
+        default: "ddr3-clean"
+      create_release:
+        description: "Publish GitHub Release with the .tgz asset"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up MSYS2 UCRT64 (for nextpnr-himbaechel)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-eigen3
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-pip
+
+      - name: Build nextpnr-himbaechel (ddr3-clean)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/apicula-venv
+          /tmp/apicula-venv/bin/pip install --no-cache-dir "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+
+          git clone --depth 1 --branch "${{ inputs.nextpnr_ref }}" --recurse-submodules \
+            https://github.com/Juste-Leo2/nextpnr.git nextpnr-src
+
+          cmake -S nextpnr-src -B nextpnr-src/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DARCH=himbaechel \
+            -DHIMBAECHEL_UARCH=gowin \
+            -DBUILD_GUI=OFF \
+            -DBUILD_PYTHON=OFF \
+            -DBoost_USE_STATIC_LIBS=ON \
+            -DPython3_EXECUTABLE=/tmp/apicula-venv/bin/python.exe \
+            -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++"
+
+          cmake --build nextpnr-src/build --target nextpnr-himbaechel -j"$(nproc)"
+
+      - name: Repackage oss-cad-suite (Windows x64)
+        run: |
+          $tagClean = "${{ inputs.release_tag }}".Replace("-", "")
+          python build_toolchain.py `
+            --yosys-suite-rel "${{ inputs.yosys_suite_rel }}" `
+            --verilator-suite-rel "${{ inputs.verilator_suite_rel }}" `
+            --apicula-ref "${{ inputs.apicula_ref }}" `
+            --nextpnr-bin "nextpnr-src/build/nextpnr-himbaechel.exe" `
+            --output "dist/oss-cad-suite-windows-x64-$tagClean.tgz"
+
+      - name: Upload toolchain artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: oss-cad-suite-windows-x64
+          path: dist/*.tgz
+
+      - name: Publish GitHub Release
+        if: inputs.create_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "spinalML Toolchain (${{ inputs.release_tag }})"
+          files: dist/*.tgz
+          draft: false
+          prerelease: false
