@@ -92,7 +92,8 @@ jobs:
             -DBUILD_PYTHON=OFF \
             -DBoost_USE_STATIC_LIBS=ON \
             -DPython3_EXECUTABLE="$APICULA_PY" \
-            -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++"
+            -DCMAKE_CXX_FLAGS="-fno-lto" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fno-lto -static -static-libgcc -static-libstdc++"
 
           cmake --build nextpnr-src/build --target nextpnr-himbaechel -j"$(nproc)"
 
