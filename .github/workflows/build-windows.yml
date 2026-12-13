@@ -33,7 +33,31 @@ permissions:
   contents: write
 
 jobs:
+  build-apicula-chipdb:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Apicula (${{ inputs.apicula_ref }})
+        uses: actions/checkout@v4
+        with:
+          repository: Juste-Leo2/apicula
+          ref: ${{ inputs.apicula_ref }}
+          path: apicula-src
+
+      - name: Build Apicula chipdbs (*.msgpack.xz)
+        run: |
+          docker pull pepijndevos/apicula:1.9.10.03
+          docker run --rm -v "${{ github.workspace }}/apicula-src:/usr/src/apicula" \
+            pepijndevos/apicula:1.9.10.03 make -j"$(nproc)"
+
+      - name: Upload Apicula chipdbs
+        uses: actions/upload-artifact@v4
+        with:
+          name: apicula-chipdb
+          path: apicula-src/apycula/*.msgpack.xz
+
   build-windows-x64:
+    needs: [build-apicula-chipdb]
     runs-on: windows-latest
     defaults:
       run:
@@ -53,13 +77,16 @@ jobs:
         with:
           enable-cache: false
 
+      - name: Download Apicula chipdbs
+        uses: actions/download-artifact@v4
+        with:
+          name: apicula-chipdb
+          path: .apicula-chipdb
+
       - name: Prepare Apicula Python env (for nextpnr chipdb)
         run: |
           uv venv .apicula-venv
-          uv pip install --python .apicula-venv/Scripts/python.exe Apycula
-          New-Item -ItemType Directory -Force -Path .apicula-chipdb | Out-Null
-          Copy-Item ".apicula-venv/Lib/site-packages/apycula/*.msgpack.xz" .apicula-chipdb/
-          uv pip install --python .apicula-venv/Scripts/python.exe --no-deps --reinstall "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+          uv pip install --python .apicula-venv/Scripts/python.exe "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
           Copy-Item ".apicula-chipdb/*.msgpack.xz" ".apicula-venv/Lib/site-packages/apycula/" -Force
 
       - name: Set up MSYS2 UCRT64 (for nextpnr-himbaechel)
@@ -75,7 +102,7 @@ jobs:
             mingw-w64-ucrt-x86_64-boost
             mingw-w64-ucrt-x86_64-eigen3
 
-      - name: Build nextpnr-himbaechel (ddr3-clean)
+      - name: Build nextpnr-himbaechel (${{ inputs.nextpnr_ref }})
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -96,6 +123,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-fno-lto -static -static-libgcc -static-libstdc++"
 
           cmake --build nextpnr-src/build --target nextpnr-himbaechel -j"$(nproc)"
+          test -f nextpnr-src/build/share/himbaechel/gowin/chipdb-GW2A-18C.bin
 
       - name: Repackage oss-cad-suite (Windows x64)
         run: |
@@ -104,7 +132,9 @@ jobs:
             --yosys-suite-rel "${{ inputs.yosys_suite_rel }}" `
             --verilator-suite-rel "${{ inputs.verilator_suite_rel }}" `
             --apicula-ref "${{ inputs.apicula_ref }}" `
+            --apicula-chipdb-dir ".apicula-chipdb" `
             --nextpnr-bin "nextpnr-src/build/nextpnr-himbaechel.exe" `
+            --nextpnr-chipdb-dir "nextpnr-src/build/share/himbaechel/gowin" `
             --output "dist/oss-cad-suite-windows-x64-$tagClean.tgz"
 
       - name: Upload toolchain artifact

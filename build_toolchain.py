@@ -14,11 +14,13 @@ consumed by spinalML's installer.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -96,22 +98,27 @@ def find_bundled_python_site_packages(suite_dir: Path) -> Path:
     return candidates[-1] / "site-packages"
 
 
-def install_apicula(suite_dir: Path, apicula_repo: str, apicula_ref: str) -> None:
+def install_apicula(
+    suite_dir: Path,
+    apicula_repo: str,
+    apicula_ref: str,
+    apicula_chipdb_dir: Path | None = None,
+) -> None:
     site_packages = find_bundled_python_site_packages(suite_dir)
     print(f"[apicula] Target site-packages: {site_packages}")
 
-    # Preserve pre-built *.msgpack.xz chipdb files (not stored in apicula git repo).
+    # Preserve upstream *.msgpack.xz only as fallback when no custom chipdb dir is supplied.
     chipdb_backup = suite_dir.parent / "_apycula_msgpack_backup"
     if chipdb_backup.exists():
         shutil.rmtree(chipdb_backup)
     apycula_pkg_dir = site_packages / "apycula"
-    if apycula_pkg_dir.is_dir():
+    if apicula_chipdb_dir is None and apycula_pkg_dir.is_dir():
         msgpacks = list(apycula_pkg_dir.glob("*.msgpack.xz"))
         if msgpacks:
             chipdb_backup.mkdir(parents=True, exist_ok=True)
             for mp in msgpacks:
                 shutil.copy2(mp, chipdb_backup / mp.name)
-            print(f"[apicula] Backed up {len(msgpacks)} *.msgpack.xz chipdb files")
+            print(f"[apicula] Backed up {len(msgpacks)} upstream *.msgpack.xz chipdb files")
 
     # Remove existing apycula package & dist-info so no stale Python files remain.
     for stale in sorted(site_packages.iterdir()):
@@ -140,8 +147,17 @@ def install_apicula(suite_dir: Path, apicula_repo: str, apicula_ref: str) -> Non
     print(f"[apicula] Running: {' '.join(cmd)}")
     subprocess.run(cmd, check=True)
 
-    if chipdb_backup.is_dir():
-        apycula_pkg_dir.mkdir(parents=True, exist_ok=True)
+    apycula_pkg_dir.mkdir(parents=True, exist_ok=True)
+    if apicula_chipdb_dir is not None:
+        if not apicula_chipdb_dir.is_dir():
+            raise FileNotFoundError(f"Apicula chipdb directory not found: {apicula_chipdb_dir}")
+        custom_msgpacks = sorted(apicula_chipdb_dir.glob("*.msgpack.xz"))
+        if not custom_msgpacks:
+            raise RuntimeError(f"No *.msgpack.xz files found in {apicula_chipdb_dir}")
+        for mp in custom_msgpacks:
+            shutil.copy2(mp, apycula_pkg_dir / mp.name)
+        print(f"[apicula] Installed {len(custom_msgpacks)} custom *.msgpack.xz chipdb files from {apicula_chipdb_dir}")
+    elif chipdb_backup.is_dir():
         restored = 0
         for mp in chipdb_backup.glob("*.msgpack.xz"):
             dest = apycula_pkg_dir / mp.name
@@ -149,15 +165,50 @@ def install_apicula(suite_dir: Path, apicula_repo: str, apicula_ref: str) -> Non
                 shutil.copy2(mp, dest)
                 restored += 1
         shutil.rmtree(chipdb_backup, ignore_errors=True)
-        print(f"[apicula] Restored {restored} *.msgpack.xz chipdb files")
+        print(f"[apicula] Restored {restored} upstream *.msgpack.xz chipdb files")
+
+    if not (apycula_pkg_dir / "GW2A-18C.msgpack.xz").is_file():
+        raise RuntimeError(f"Missing GW2A-18C.msgpack.xz in {apycula_pkg_dir}")
 
 
-def install_nextpnr(suite_dir: Path, nextpnr_bin: Path) -> None:
+def resolve_nextpnr_chipdb_dir(nextpnr_bin: Path, explicit_dir: Path | None) -> Path:
+    candidates = (
+        [explicit_dir]
+        if explicit_dir is not None
+        else [
+            nextpnr_bin.parent / "share" / "himbaechel" / "gowin",
+            nextpnr_bin.parent.parent / "share" / "nextpnr" / "himbaechel" / "gowin",
+        ]
+    )
+    for cand in candidates:
+        if cand is not None and cand.is_dir() and list(cand.glob("chipdb-*.bin")):
+            return cand
+    raise FileNotFoundError(
+        "Could not locate compiled Gowin chipdb-*.bin files; pass --nextpnr-chipdb-dir "
+        f"(checked: {', '.join(str(c) for c in candidates if c is not None)})"
+    )
+
+
+def install_nextpnr(
+    suite_dir: Path,
+    nextpnr_bin: Path,
+    nextpnr_chipdb_dir: Path | None = None,
+) -> None:
     if not nextpnr_bin.is_file():
         raise FileNotFoundError(f"Custom nextpnr binary not found: {nextpnr_bin}")
     dest = suite_dir / "bin" / "nextpnr-himbaechel.exe"
     print(f"[nextpnr] Replacing {dest} <- {nextpnr_bin}")
     shutil.copy2(nextpnr_bin, dest)
+
+    chipdb_src = resolve_nextpnr_chipdb_dir(nextpnr_bin, nextpnr_chipdb_dir)
+    chipdb_dest = suite_dir / "share" / "nextpnr" / "himbaechel" / "gowin"
+    chipdb_dest.mkdir(parents=True, exist_ok=True)
+    for stale in chipdb_dest.glob("chipdb-*.bin"):
+        stale.unlink()
+    bins = sorted(chipdb_src.glob("chipdb-*.bin"))
+    for bin_file in bins:
+        shutil.copy2(bin_file, chipdb_dest / bin_file.name)
+    print(f"[nextpnr] Installed {len(bins)} chipdb-*.bin files into {chipdb_dest}")
 
 
 def run_smoke_tests(suite_dir: Path) -> None:
@@ -193,6 +244,58 @@ def run_smoke_tests(suite_dir: Path) -> None:
         first_line = (res.stdout or res.stderr).strip().splitlines()[0] if (res.stdout or res.stderr).strip() else "OK"
         print(f"[smoke]   -> {first_line}")
 
+    # End-to-end GW2A-18C PnR + pack check to verify chipdb-*.bin and *.msgpack.xz compatibility.
+    with tempfile.TemporaryDirectory(prefix="smoke_gw2a_") as tmp:
+        tmp_dir = Path(tmp)
+        synth_json = tmp_dir / "top.json"
+        pnr_json = tmp_dir / "pnr.json"
+        fs_out = tmp_dir / "top.fs"
+        synth_json.write_text(
+            json.dumps(
+                {
+                    "creator": "spinalml-toolchain-smoke",
+                    "modules": {
+                        "top": {
+                            "attributes": {"top": "00000000000000000000000000000001"},
+                            "ports": {},
+                            "cells": {},
+                            "netnames": {},
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        pnr_cmd = [
+            str(suite_dir / "bin" / "nextpnr-himbaechel.exe"),
+            "--device",
+            "GW2A-LV18PG256C8/I7",
+            "--vopt",
+            "family=GW2A-18C",
+            "--json",
+            str(synth_json),
+            "--write",
+            str(pnr_json),
+        ]
+        pack_cmd = [
+            str(suite_dir / "bin" / "gowin_pack.exe"),
+            "-d",
+            "GW2A-18C",
+            "-o",
+            str(fs_out),
+            str(pnr_json),
+        ]
+        for cmd in (pnr_cmd, pack_cmd):
+            print(f"[smoke] $ {' '.join(cmd)}")
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            if res.returncode != 0:
+                print(res.stdout)
+                print(res.stderr, file=sys.stderr)
+                raise RuntimeError(f"GW2A smoke test failed ({res.returncode}): {' '.join(cmd)}")
+        if not fs_out.is_file():
+            raise RuntimeError("GW2A smoke test did not produce top.fs")
+        print(f"[smoke]   -> GW2A-18C nextpnr + gowin_pack OK ({fs_out.stat().st_size} bytes)")
+
 
 def pack_tgz(suite_dir: Path, output_tgz: Path) -> None:
     output_tgz.parent.mkdir(parents=True, exist_ok=True)
@@ -209,7 +312,19 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--verilator-suite-rel", default="2026-09-06", help="oss-cad-suite release for Verilator 5.0")
     ap.add_argument("--apicula-repo", default="https://github.com/Juste-Leo2/apicula.git")
     ap.add_argument("--apicula-ref", default="ddr3-clean")
+    ap.add_argument(
+        "--apicula-chipdb-dir",
+        type=Path,
+        default=None,
+        help="Directory with pre-built Apicula *.msgpack.xz files matching apicula-ref",
+    )
     ap.add_argument("--nextpnr-bin", type=Path, required=True, help="Path to built nextpnr-himbaechel.exe")
+    ap.add_argument(
+        "--nextpnr-chipdb-dir",
+        type=Path,
+        default=None,
+        help="Directory with compiled Gowin chipdb-*.bin files matching nextpnr-bin",
+    )
     ap.add_argument("--workdir", type=Path, default=Path("work"), help="Temporary working directory")
     ap.add_argument("--output", type=Path, default=Path("dist/oss-cad-suite-windows-x64-custom.tgz"))
     ap.add_argument("--skip-smoke", action="store_true", help="Skip tool smoke tests")
@@ -241,8 +356,17 @@ def main() -> int:
     veri_suite = extract_tgz(veri_tgz, veri_extract)
 
     swap_verilator(base_suite, veri_suite)
-    install_apicula(base_suite, args.apicula_repo, args.apicula_ref)
-    install_nextpnr(base_suite, args.nextpnr_bin.resolve())
+    install_apicula(
+        base_suite,
+        args.apicula_repo,
+        args.apicula_ref,
+        args.apicula_chipdb_dir.resolve() if args.apicula_chipdb_dir else None,
+    )
+    install_nextpnr(
+        base_suite,
+        args.nextpnr_bin.resolve(),
+        args.nextpnr_chipdb_dir.resolve() if args.nextpnr_chipdb_dir else None,
+    )
 
     if not args.skip_smoke:
         run_smoke_tests(base_suite)
