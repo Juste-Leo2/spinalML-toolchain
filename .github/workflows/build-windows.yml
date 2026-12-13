@@ -27,37 +27,13 @@ on:
         description: "Publish GitHub Release with the .tgz asset"
         type: boolean
         required: true
-        default: false
+        default: true
 
 permissions:
   contents: write
 
 jobs:
-  build-apicula-chipdb:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout Apicula (${{ inputs.apicula_ref }})
-        uses: actions/checkout@v4
-        with:
-          repository: Juste-Leo2/apicula
-          ref: ${{ inputs.apicula_ref }}
-          path: apicula-src
-
-      - name: Build Apicula chipdbs (*.msgpack.xz)
-        run: |
-          docker pull pepijndevos/apicula:1.9.10.03
-          docker run --rm -v "${{ github.workspace }}/apicula-src:/usr/src/apicula" \
-            pepijndevos/apicula:1.9.10.03 make -j"$(nproc)"
-
-      - name: Upload Apicula chipdbs
-        uses: actions/upload-artifact@v4
-        with:
-          name: apicula-chipdb
-          path: apicula-src/apycula/*.msgpack.xz
-
   build-windows-x64:
-    needs: [build-apicula-chipdb]
     runs-on: windows-latest
     defaults:
       run:
@@ -77,16 +53,11 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Download Apicula chipdbs
-        uses: actions/download-artifact@v4
-        with:
-          name: apicula-chipdb
-          path: .apicula-chipdb
-
-      - name: Prepare Apicula Python env (for nextpnr chipdb)
+      - name: Prepare Apicula Python env & build chipdbs (*.msgpack.xz)
         run: |
           uv venv .apicula-venv
           uv pip install --python .apicula-venv/Scripts/python.exe "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+          python build_apicula_chipdb.py --python ".apicula-venv/Scripts/python.exe" --output-dir ".apicula-chipdb"
           Copy-Item ".apicula-chipdb/*.msgpack.xz" ".apicula-venv/Lib/site-packages/apycula/" -Force
 
       - name: Set up MSYS2 UCRT64 (for nextpnr-himbaechel)
@@ -137,11 +108,13 @@ jobs:
             --nextpnr-chipdb-dir "nextpnr-src/build/share/himbaechel/gowin" `
             --output "dist/oss-cad-suite-windows-x64-$tagClean.tgz"
 
-      - name: Upload toolchain artifact
+      - name: Upload toolchain artifact (only when not publishing release)
+        if: ${{ !inputs.create_release }}
         uses: actions/upload-artifact@v4
         with:
           name: oss-cad-suite-windows-x64
           path: dist/*.tgz
+          compression-level: 0
 
       - name: Publish GitHub Release
         if: inputs.create_release
