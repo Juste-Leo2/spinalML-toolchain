@@ -100,7 +100,20 @@ def install_apicula(suite_dir: Path, apicula_repo: str, apicula_ref: str) -> Non
     site_packages = find_bundled_python_site_packages(suite_dir)
     print(f"[apicula] Target site-packages: {site_packages}")
 
-    # Remove existing apycula package & dist-info so no stale files remain.
+    # Preserve pre-built *.msgpack.xz chipdb files (not stored in apicula git repo).
+    chipdb_backup = suite_dir.parent / "_apycula_msgpack_backup"
+    if chipdb_backup.exists():
+        shutil.rmtree(chipdb_backup)
+    apycula_pkg_dir = site_packages / "apycula"
+    if apycula_pkg_dir.is_dir():
+        msgpacks = list(apycula_pkg_dir.glob("*.msgpack.xz"))
+        if msgpacks:
+            chipdb_backup.mkdir(parents=True, exist_ok=True)
+            for mp in msgpacks:
+                shutil.copy2(mp, chipdb_backup / mp.name)
+            print(f"[apicula] Backed up {len(msgpacks)} *.msgpack.xz chipdb files")
+
+    # Remove existing apycula package & dist-info so no stale Python files remain.
     for stale in list(site_packages.glob("apycula*")) + list(site_packages.glob("Apycula*")):
         if stale.is_dir():
             shutil.rmtree(stale)
@@ -124,6 +137,17 @@ def install_apicula(suite_dir: Path, apicula_repo: str, apicula_ref: str) -> Non
     ]
     print(f"[apicula] Running: {' '.join(cmd)}")
     subprocess.run(cmd, check=True)
+
+    if chipdb_backup.is_dir():
+        apycula_pkg_dir.mkdir(parents=True, exist_ok=True)
+        restored = 0
+        for mp in chipdb_backup.glob("*.msgpack.xz"):
+            dest = apycula_pkg_dir / mp.name
+            if not dest.exists():
+                shutil.copy2(mp, dest)
+                restored += 1
+        shutil.rmtree(chipdb_backup, ignore_errors=True)
+        print(f"[apicula] Restored {restored} *.msgpack.xz chipdb files")
 
 
 def install_nextpnr(suite_dir: Path, nextpnr_bin: Path) -> None:

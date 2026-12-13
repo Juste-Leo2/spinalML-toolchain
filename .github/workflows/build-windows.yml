@@ -56,7 +56,11 @@ jobs:
       - name: Prepare Apicula Python env (for nextpnr chipdb)
         run: |
           uv venv .apicula-venv
-          uv pip install --python .apicula-venv/Scripts/python.exe "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+          uv pip install --python .apicula-venv/Scripts/python.exe Apycula
+          New-Item -ItemType Directory -Force -Path .apicula-chipdb | Out-Null
+          Copy-Item ".apicula-venv/Lib/site-packages/apycula/*.msgpack.xz" .apicula-chipdb/
+          uv pip install --python .apicula-venv/Scripts/python.exe --no-deps --reinstall "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+          Copy-Item ".apicula-chipdb/*.msgpack.xz" ".apicula-venv/Lib/site-packages/apycula/" -Force
 
       - name: Set up MSYS2 UCRT64 (for nextpnr-himbaechel)
         uses: msys2/setup-msys2@v2
