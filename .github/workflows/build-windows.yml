@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag / version suffix (e.g. 2026-12-12-ddr3)"
-        required: true
-        default: "2026-12-12-ddr3"
+        description: "Release tag / version suffix (empty = auto YYYY-MM-DD-HHMM-ddr3)"
+        required: false
+        default: ""
       yosys_suite_rel:
         description: "Base oss-cad-suite release (for Yosys)"
         required: true
@@ -40,6 +40,25 @@ jobs:
         shell: pwsh
 
     steps:
+      - name: Resolve release tag
+        run: |
+          $raw = "${{ inputs.release_tag }}".Trim()
+          if ([string]::IsNullOrEmpty($raw) -or $raw -eq "auto") {
+            try {
+              $tz = [System.TimeZoneInfo]::FindSystemTimeZoneById("Romance Standard Time")
+              $now = [System.TimeZoneInfo]::ConvertTimeFromUtc([datetime]::UtcNow, $tz)
+            } catch {
+              $now = [datetime]::UtcNow
+            }
+            $tag = $now.ToString("yyyy-MM-dd-HHmm") + "-ddr3"
+          } else {
+            $tag = $raw
+          }
+          $tagClean = $tag.Replace("-", "").Replace(":", "")
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG_CLEAN=$tagClean" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release tag: $tag (archive suffix: $tagClean)"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -111,7 +130,6 @@ jobs:
 
       - name: Repackage oss-cad-suite (Windows x64)
         run: |
-          $tagClean = "${{ inputs.release_tag }}".Replace("-", "")
           python build_toolchain.py `
             --yosys-suite-rel "${{ inputs.yosys_suite_rel }}" `
             --verilator-suite-rel "${{ inputs.verilator_suite_rel }}" `
@@ -119,7 +137,7 @@ jobs:
             --apicula-chipdb-dir ".apicula-chipdb" `
             --nextpnr-bin "nextpnr-src/build/nextpnr-himbaechel.exe" `
             --nextpnr-chipdb-dir "nextpnr-src/build/share/himbaechel/gowin" `
-            --output "dist/oss-cad-suite-windows-x64-$tagClean.tgz"
+            --output "dist/oss-cad-suite-windows-x64-${{ env.RELEASE_TAG_CLEAN }}.tgz"
 
       - name: Upload toolchain artifact (only when not publishing release)
         if: ${{ !inputs.create_release }}
@@ -133,8 +151,8 @@ jobs:
         if: inputs.create_release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag }}
-          name: "spinalML Toolchain (${{ inputs.release_tag }})"
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "spinalML Toolchain (${{ env.RELEASE_TAG }})"
           files: dist/*.tgz
           draft: false
           prerelease: false
