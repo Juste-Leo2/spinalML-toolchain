@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds Apicula *.msgpack.xz chipdbs on Windows without Docker or Ubuntu.
+"""Builds Apicula *.msgpack.xz chipdbs without Docker or Gowin IDE install.
 
 Fetches only the Gowin IDE device data layer (`IDE/share/device` and
 `IDE/data/device`) from `pepijndevos/apicula:<tag>` via the Docker Hub v2
@@ -40,8 +40,15 @@ PREFIXES = (
 )
 
 
+def find_curl() -> str:
+    curl = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl:
+        raise RuntimeError("'curl' executable not found in PATH")
+    return curl
+
+
 def curl_json(url: str, headers: list[str] | None = None) -> dict:
-    cmd = ["curl.exe", "-fsSL", "--http1.1", "--retry", "5", "--retry-delay", "2", "--retry-all-errors"]
+    cmd = [find_curl(), "-fsSL", "--http1.1", "--retry", "5", "--retry-delay", "2", "--retry-all-errors"]
     for h in headers or []:
         cmd.extend(["-H", h])
     cmd.append(url)
@@ -88,7 +95,7 @@ def download_and_extract_gowin_data(repo: str, tag: str, gowin_dir: Path) -> Non
     print(f"[gowin] Downloading layer {digest[:19]} from {repo}:{tag}...")
     subprocess.run(
         [
-            "curl.exe",
+            find_curl(),
             "-fL",
             "--http1.1",
             "--retry",
@@ -157,7 +164,7 @@ def build_one(python_exe: Path, gowin_dir: Path, out_dir: Path, device: str) -> 
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Build Apicula *.msgpack.xz chipdbs on Windows")
+    ap = argparse.ArgumentParser(description="Build Apicula *.msgpack.xz chipdbs")
     ap.add_argument("--python", type=Path, default=Path(sys.executable), help="Python with apycula installed")
     ap.add_argument("--gowin-image", default="pepijndevos/apicula")
     ap.add_argument("--gowin-tag", default="1.9.10.03")

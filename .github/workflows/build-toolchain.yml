@@ -1,0 +1,407 @@
+name: Build Toolchain (Multi-Platform)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag / version suffix (empty = auto YYYY-MM-DD-HHMM-ddr3)"
+        required: false
+        default: ""
+      yosys_suite_rel:
+        description: "Base oss-cad-suite release (for Yosys)"
+        required: true
+        default: "2026-12-12"
+      verilator_suite_rel:
+        description: "oss-cad-suite release (for Verilator 5.0)"
+        required: true
+        default: "2026-09-06"
+      apicula_ref:
+        description: "Juste-Leo2/apicula branch or tag"
+        required: true
+        default: "ddr3-clean"
+      nextpnr_ref:
+        description: "Juste-Leo2/nextpnr branch or tag"
+        required: true
+        default: "ddr3-clean"
+      platforms:
+        description: "Target platforms to build"
+        type: choice
+        required: true
+        default: "all"
+        options:
+          - all
+          - windows-x64
+          - linux-x64
+          - linux-arm64
+          - darwin-arm64
+      create_release:
+        description: "Publish a single GitHub Release with all .tgz assets + SHA256SUMS.txt"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      release_tag_clean: ${{ steps.meta.outputs.release_tag_clean }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag & build matrix
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          python3 - <<'PYEOF'
+          import datetime
+          import json
+          import os
+          from zoneinfo import ZoneInfo
+
+          raw = os.environ["INPUT_TAG"].strip()
+          if not raw or raw == "auto":
+              try:
+                  now = datetime.datetime.now(ZoneInfo("Europe/Paris"))
+              except Exception:
+                  now = datetime.datetime.now(datetime.timezone.utc)
+              tag = now.strftime("%Y-%m-%d-%H%M") + "-ddr3"
+          else:
+              tag = raw
+          tag_clean = tag.replace("-", "").replace(":", "")
+
+          all_targets = [
+              {
+                  "platform": "windows-x64",
+                  "runner": "windows-latest",
+                  "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel.exe",
+              },
+              {
+                  "platform": "linux-x64",
+                  "runner": "ubuntu-22.04",
+                  "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
+              },
+              {
+                  "platform": "linux-arm64",
+                  "runner": "ubuntu-22.04-arm",
+                  "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
+              },
+              {
+                  "platform": "darwin-arm64",
+                  "runner": "macos-15",
+                  "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
+              },
+          ]
+          selected = os.environ["INPUT_PLATFORMS"].strip()
+          if selected == "all":
+              include = all_targets
+          else:
+              include = [t for t in all_targets if t["platform"] == selected]
+          if not include:
+              raise SystemExit(f"No matching target for platforms={selected!r}")
+
+          matrix_json = json.dumps({"include": include})
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"release_tag={tag}\n")
+              out.write(f"release_tag_clean={tag_clean}\n")
+              out.write(f"matrix={matrix_json}\n")
+          print(f"Release tag: {tag} (archive suffix: {tag_clean})")
+          print(f"Targets: {[t['platform'] for t in include]}")
+          PYEOF
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Build Apicula chipdbs (*.msgpack.xz) once
+        run: |
+          set -euo pipefail
+          uv venv .apicula-venv
+          uv pip install --python .apicula-venv/bin/python \
+            "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+          python build_apicula_chipdb.py \
+            --python .apicula-venv/bin/python \
+            --output-dir .apicula-chipdb
+          ls -lh .apicula-chipdb
+
+      - name: Upload Apicula chipdb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apicula-chipdb
+          path: .apicula-chipdb/*.msgpack.xz
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: prepare
+    name: build-${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Download Apicula chipdb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: apicula-chipdb
+          path: .apicula-chipdb
+
+      # --- Windows x64 ---
+      - name: Prepare Apicula Python env (Windows)
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          uv venv .apicula-venv
+          uv pip install --python .apicula-venv/Scripts/python.exe "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+          Copy-Item ".apicula-chipdb/*.msgpack.xz" ".apicula-venv/Lib/site-packages/apycula/" -Force
+
+      - name: Set up MSYS2 UCRT64 (for nextpnr-himbaechel)
+        if: matrix.platform == 'windows-x64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-eigen3
+
+      - name: Build nextpnr-himbaechel (Windows)
+        if: matrix.platform == 'windows-x64'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          APICULA_PY="$(cygpath -m "$PWD/.apicula-venv/Scripts/python.exe")"
+
+          git clone --depth 1 --branch "${{ inputs.nextpnr_ref }}" --recurse-submodules \
+            https://github.com/Juste-Leo2/nextpnr.git nextpnr-src
+
+          # Avoid boost::bad_lexical_cast on non-English Windows locales (e.g. fr-FR decimal ',').
+          "$APICULA_PY" - <<'PYEOF'
+          from pathlib import Path
+          p = Path("nextpnr-src/common/kernel/command.cc")
+          txt = p.read_text(encoding="utf-8")
+          old1 = 'std::locale loc("");'
+          new1 = 'std::locale loc = std::locale::classic();'
+          old2 = 'setlocale(LC_ALL, ".UTF-8");'
+          new2 = 'setlocale(LC_ALL, ".UTF-8");\n    setlocale(LC_NUMERIC, "C");'
+          assert old1 in txt and old2 in txt, "Expected locale lines not found in command.cc"
+          p.write_text(txt.replace(old1, new1, 1).replace(old2, new2, 1), encoding="utf-8")
+          PYEOF
+
+          cmake -S nextpnr-src -B nextpnr-src/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DARCH=himbaechel \
+            -DHIMBAECHEL_UARCH=gowin \
+            -DBUILD_GUI=OFF \
+            -DBUILD_PYTHON=OFF \
+            -DBoost_USE_STATIC_LIBS=ON \
+            -DPython3_EXECUTABLE="$APICULA_PY" \
+            -DCMAKE_CXX_FLAGS="-fno-lto" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fno-lto -static -static-libgcc -static-libstdc++"
+
+          cmake --build nextpnr-src/build --target nextpnr-himbaechel -j"$(nproc)"
+          test -f nextpnr-src/build/share/himbaechel/gowin/chipdb-GW2A-18C.bin
+
+      # --- Linux x64 / arm64 & macOS arm64 shared Apicula venv ---
+      - name: Prepare Apicula Python env (POSIX)
+        if: matrix.platform != 'windows-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv venv .apicula-venv
+          uv pip install --python .apicula-venv/bin/python \
+            "git+https://github.com/Juste-Leo2/apicula.git@${{ inputs.apicula_ref }}"
+          APYCULA_DIR="$(.apicula-venv/bin/python -c 'import apycula, pathlib; print(pathlib.Path(apycula.__file__).parent)')"
+          cp -f .apicula-chipdb/*.msgpack.xz "$APYCULA_DIR/"
+          test -f "$APYCULA_DIR/GW2A-18C.msgpack.xz"
+
+      # --- Linux x64 / arm64 ---
+      - name: Install build dependencies (Linux)
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git \
+            cmake \
+            ninja-build \
+            g++ \
+            libboost-dev \
+            libboost-filesystem-dev \
+            libboost-program-options-dev \
+            libboost-thread-dev \
+            libboost-iostreams-dev \
+            libboost-system-dev \
+            libeigen3-dev \
+            zlib1g-dev
+
+      - name: Build nextpnr-himbaechel (Linux)
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          APICULA_PY="$PWD/.apicula-venv/bin/python"
+
+          git clone --depth 1 --branch "${{ inputs.nextpnr_ref }}" --recurse-submodules \
+            https://github.com/Juste-Leo2/nextpnr.git nextpnr-src
+
+          cmake -S nextpnr-src -B nextpnr-src/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DARCH=himbaechel \
+            -DHIMBAECHEL_UARCH=gowin \
+            -DBUILD_GUI=OFF \
+            -DBUILD_PYTHON=OFF \
+            -DBoost_USE_STATIC_LIBS=ON \
+            -DPython3_EXECUTABLE="$APICULA_PY" \
+            -DCMAKE_CXX_FLAGS="-fno-lto" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fno-lto -static-libgcc -static-libstdc++"
+
+          cmake --build nextpnr-src/build --target nextpnr-himbaechel -j"$(nproc)"
+          test -f nextpnr-src/build/share/himbaechel/gowin/chipdb-GW2A-18C.bin
+          ldd nextpnr-src/build/nextpnr-himbaechel
+
+      # --- macOS arm64 ---
+      - name: Install build dependencies (macOS)
+        if: matrix.platform == 'darwin-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install cmake ninja boost eigen
+
+      - name: Build nextpnr-himbaechel (macOS)
+        if: matrix.platform == 'darwin-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APICULA_PY="$PWD/.apicula-venv/bin/python"
+          BOOST_PREFIX="$(brew --prefix boost)"
+          EIGEN_PREFIX="$(brew --prefix eigen)"
+
+          git clone --depth 1 --branch "${{ inputs.nextpnr_ref }}" --recurse-submodules \
+            https://github.com/Juste-Leo2/nextpnr.git nextpnr-src
+
+          cmake -S nextpnr-src -B nextpnr-src/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_PREFIX_PATH="${BOOST_PREFIX};${EIGEN_PREFIX}" \
+            -DARCH=himbaechel \
+            -DHIMBAECHEL_UARCH=gowin \
+            -DBUILD_GUI=OFF \
+            -DBUILD_PYTHON=OFF \
+            -DBoost_USE_STATIC_LIBS=ON \
+            -DPython3_EXECUTABLE="$APICULA_PY"
+
+          cmake --build nextpnr-src/build --target nextpnr-himbaechel -j"$(sysctl -n hw.ncpu)"
+          test -f nextpnr-src/build/share/himbaechel/gowin/chipdb-GW2A-18C.bin
+          otool -L nextpnr-src/build/nextpnr-himbaechel
+
+      # --- Repackage & smoke test (all platforms) ---
+      - name: Repackage oss-cad-suite (Windows)
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          python build_toolchain.py `
+            --platform "${{ matrix.platform }}" `
+            --yosys-suite-rel "${{ inputs.yosys_suite_rel }}" `
+            --verilator-suite-rel "${{ inputs.verilator_suite_rel }}" `
+            --apicula-ref "${{ inputs.apicula_ref }}" `
+            --apicula-chipdb-dir ".apicula-chipdb" `
+            --nextpnr-bin "${{ matrix.nextpnr_bin }}" `
+            --nextpnr-chipdb-dir "nextpnr-src/build/share/himbaechel/gowin" `
+            --output "dist/oss-cad-suite-${{ matrix.platform }}-${{ needs.prepare.outputs.release_tag_clean }}.tgz"
+
+      - name: Repackage oss-cad-suite (POSIX)
+        if: matrix.platform != 'windows-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python build_toolchain.py \
+            --platform "${{ matrix.platform }}" \
+            --yosys-suite-rel "${{ inputs.yosys_suite_rel }}" \
+            --verilator-suite-rel "${{ inputs.verilator_suite_rel }}" \
+            --apicula-ref "${{ inputs.apicula_ref }}" \
+            --apicula-chipdb-dir ".apicula-chipdb" \
+            --nextpnr-bin "${{ matrix.nextpnr_bin }}" \
+            --nextpnr-chipdb-dir "nextpnr-src/build/share/himbaechel/gowin" \
+            --output "dist/oss-cad-suite-${{ matrix.platform }}-${{ needs.prepare.outputs.release_tag_clean }}.tgz"
+
+      - name: Upload toolchain artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: oss-cad-suite-${{ matrix.platform }}
+          path: dist/*.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    needs: [prepare, build]
+    if: inputs.create_release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all built toolchain archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: oss-cad-suite-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          sha256sum *.tgz | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: "spinalML Toolchain (${{ needs.prepare.outputs.release_tag }})"
+          files: release-assets/*
+          draft: false
+          prerelease: false
+          body: |
+            Custom `oss-cad-suite` archives for **spinalML**.
+
+            - **Yosys base**: `oss-cad-suite` `${{ inputs.yosys_suite_rel }}`
+            - **Verilator**: `oss-cad-suite` `${{ inputs.verilator_suite_rel }}`
+            - **Apicula**: `Juste-Leo2/apicula@${{ inputs.apicula_ref }}`
+            - **nextpnr-himbaechel**: `Juste-Leo2/nextpnr@${{ inputs.nextpnr_ref }}`
+            - **macOS note**: Apple Silicon (`darwin-arm64`) only (upstream dropped `darwin-x64`). If downloaded via a browser, run `xattr -dr com.apple.quarantine oss-cad-suite`.
