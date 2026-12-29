@@ -96,7 +96,7 @@ jobs:
               },
               {
                   "platform": "darwin-arm64",
-                  "runner": "macos-15",
+                  "runner": "macos-26",
                   "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
               },
           ]

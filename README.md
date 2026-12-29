@@ -7,7 +7,7 @@ Custom `oss-cad-suite` repackager for **spinalML**.
 - `windows-x64` (`windows-latest`, MSYS2 UCRT64 static build)
 - `linux-x64` (`ubuntu-22.04`, glibc ≥ 2.35, static Boost / `libgcc` / `libstdc++`)
 - `linux-arm64` (`ubuntu-22.04-arm`, glibc ≥ 2.35, static Boost / `libgcc` / `libstdc++`)
-- `darwin-arm64` (`macos-15`, Apple Silicon, macOS ≥ 13.0, static Boost + ad-hoc `codesign`)
+- `darwin-arm64` (`macos-26`, Apple Silicon, macOS ≥ 13.0, static Boost/`zstd` + ad-hoc `codesign`)
 
 > Note: Intel macOS (`darwin-x64`) is not supported because upstream `YosysHQ/oss-cad-suite-build` discontinued `darwin-x64` builds.
 
