@@ -1,0 +1,114 @@
+name: Build wdi-simple (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      libwdi_ref:
+        description: "pbatard/libwdi tag or branch"
+        required: true
+        default: "v1.5.1"
+      release_tag:
+        description: "Release tag (empty = wdi-simple-<libwdi_ref>)"
+        required: false
+        default: ""
+      create_release:
+        description: "Publish a separate GitHub Release with wdi-simple.exe + SHA256SUMS.txt"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  WDK_URL: https://go.microsoft.com/fwlink/p/?LinkID=253170
+  LIBUSB0_URL: https://github.com/mcuee/libusb-win32/releases/download/release_1.4.0.0/libusb-win32-bin-1.4.0.0.zip
+  LIBUSBK_URL: https://github.com/mcuee/libusbk/releases/download/V3.1.0.0/libusbK-3.1.0.0-bin.7z
+  BUILD_MACROS: '"WDK_DIR=\"../wdk/Windows Kits/8.0\";LIBUSB0_DIR=\"../libusb0\";LIBUSBK_DIR=\"../libusbk/bin\""'
+
+jobs:
+  build-wdi-simple:
+    runs-on: windows-2022
+
+    steps:
+      - name: Resolve release tag
+        shell: pwsh
+        run: |
+          $raw = "${{ inputs.release_tag }}".Trim()
+          if ([string]::IsNullOrEmpty($raw)) {
+            $tag = "wdi-simple-${{ inputs.libwdi_ref }}"
+          } else {
+            $tag = $raw
+          }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release tag: $tag"
+
+      - name: Clone pbatard/libwdi (${{ inputs.libwdi_ref }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${{ inputs.libwdi_ref }}" \
+            https://github.com/pbatard/libwdi.git libwdi-src
+
+      - name: Download libwdi support files
+        working-directory: libwdi-src
+        shell: cmd
+        run: |
+          curl -fL "%WDK_URL%" -o wdk-redist.msi
+          curl -fL "%LIBUSB0_URL%" -o libusb0-redist.zip
+          curl -fL "%LIBUSBK_URL%" -o libusbk-redist.7z
+          msiexec /a wdk-redist.msi /qn TARGETDIR="%CD%\wdk"
+          7z x libusb0-redist.zip
+          7z x libusbk-redist.7z
+          del *.zip *.7z wdk-redist.msi
+          move libusb-win32* libusb0
+          move libusbK* libusbk
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build wdi-simple (x64 Release)
+        working-directory: libwdi-src
+        shell: cmd
+        run: |
+          msbuild libwdi.sln /m /p:Configuration=Release,Platform=x64,BuildMacros=%BUILD_MACROS%
+
+      - name: Stage artifact & checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exe = "libwdi-src/x64/Release/examples/wdi-simple.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected binary not found: $exe"
+          }
+          Copy-Item $exe "dist/wdi-simple.exe" -Force
+          $hash = (Get-FileHash "dist/wdi-simple.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  wdi-simple.exe" | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
+          Get-Item "dist/wdi-simple.exe" | Select-Object Name, Length
+          Get-Content "dist/SHA256SUMS.txt"
+
+      - name: Upload artifact (only when not publishing release)
+        if: ${{ !inputs.create_release }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wdi-simple-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish GitHub Release
+        if: inputs.create_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "wdi-simple (${{ inputs.libwdi_ref }})"
+          files: dist/*
+          draft: false
+          prerelease: false
+          body: |
+            CLI USB driver installer (`wdi-simple.exe`) built from [`pbatard/libwdi@${{ inputs.libwdi_ref }}`](https://github.com/pbatard/libwdi/tree/${{ inputs.libwdi_ref }}) using its official VS2022 build configuration (`x64 Release`).
+
+            Example for Sipeed Tang Primer / Tang Nano FT2232H JTAG (`MI_00`, leaving UART `MI_01` untouched):
+            ```bat
+            wdi-simple.exe -v 0x0403 -p 0x6010 -i 0 -t 0 -n "JTAG Debugger (Interface 0)"
+            ```
