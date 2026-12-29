@@ -300,7 +300,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          brew install cmake ninja boost eigen
+          brew install cmake ninja boost eigen zstd
 
       - name: Build nextpnr-himbaechel (macOS)
         if: matrix.platform == 'darwin-arm64'
@@ -310,6 +310,12 @@ jobs:
           APICULA_PY="$PWD/.apicula-venv/bin/python"
           BOOST_PREFIX="$(brew --prefix boost)"
           EIGEN_PREFIX="$(brew --prefix eigen)"
+          ZSTD_PREFIX="$(brew --prefix zstd)"
+
+          # Expose only libzstd.a in a private directory so ld64 links zstd statically
+          # instead of picking up /opt/homebrew/.../libzstd.dylib.
+          mkdir -p "$PWD/macos-static-libs"
+          cp -f "$ZSTD_PREFIX/lib/libzstd.a" "$PWD/macos-static-libs/"
 
           git clone --depth 1 --branch "${{ inputs.nextpnr_ref }}" --recurse-submodules \
             https://github.com/Juste-Leo2/nextpnr.git nextpnr-src
@@ -319,6 +325,7 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_PREFIX_PATH="${BOOST_PREFIX};${EIGEN_PREFIX}" \
+            -DCMAKE_EXE_LINKER_FLAGS="-L$PWD/macos-static-libs" \
             -DARCH=himbaechel \
             -DHIMBAECHEL_UARCH=gowin \
             -DBUILD_GUI=OFF \
