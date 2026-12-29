@@ -143,6 +143,7 @@ jobs:
         with:
           name: apicula-chipdb
           path: .apicula-chipdb/*.msgpack.xz
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
 
