@@ -23,19 +23,28 @@ on:
         description: "Juste-Leo2/nextpnr branch or tag"
         required: true
         default: "ddr3-clean"
-      platforms:
-        description: "Target platforms to build"
-        type: choice
+      build_windows_x64:
+        description: "Build windows-x64"
+        type: boolean
         required: true
-        default: "all"
-        options:
-          - all
-          - windows-x64
-          - linux-x64
-          - linux-arm64
-          - darwin-arm64
+        default: true
+      build_linux_x64:
+        description: "Build linux-x64"
+        type: boolean
+        required: true
+        default: true
+      build_linux_arm64:
+        description: "Build linux-arm64"
+        type: boolean
+        required: true
+        default: true
+      build_darwin_arm64:
+        description: "Build darwin-arm64 (Apple Silicon, optional - longer runner queues)"
+        type: boolean
+        required: true
+        default: false
       create_release:
-        description: "Publish a single GitHub Release with all .tgz assets + SHA256SUMS.txt"
+        description: "Publish a single GitHub Release with all built .tgz assets + SHA256SUMS.txt"
         type: boolean
         required: true
         default: false
@@ -59,7 +68,10 @@ jobs:
         id: meta
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
-          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          BUILD_WINDOWS_X64: ${{ inputs.build_windows_x64 }}
+          BUILD_LINUX_X64: ${{ inputs.build_linux_x64 }}
+          BUILD_LINUX_ARM64: ${{ inputs.build_linux_arm64 }}
+          BUILD_DARWIN_ARM64: ${{ inputs.build_darwin_arm64 }}
         run: |
           python3 - <<'PYEOF'
           import datetime
@@ -78,35 +90,46 @@ jobs:
               tag = raw
           tag_clean = tag.replace("-", "").replace(":", "")
 
+          def is_true(name: str) -> bool:
+              return os.environ.get(name, "").strip().lower() == "true"
+
           all_targets = [
-              {
-                  "platform": "windows-x64",
-                  "runner": "windows-latest",
-                  "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel.exe",
-              },
-              {
-                  "platform": "linux-x64",
-                  "runner": "ubuntu-22.04",
-                  "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
-              },
-              {
-                  "platform": "linux-arm64",
-                  "runner": "ubuntu-22.04-arm",
-                  "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
-              },
-              {
-                  "platform": "darwin-arm64",
-                  "runner": "macos-26",
-                  "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
-              },
+              (
+                  is_true("BUILD_WINDOWS_X64"),
+                  {
+                      "platform": "windows-x64",
+                      "runner": "windows-latest",
+                      "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel.exe",
+                  },
+              ),
+              (
+                  is_true("BUILD_LINUX_X64"),
+                  {
+                      "platform": "linux-x64",
+                      "runner": "ubuntu-22.04",
+                      "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
+                  },
+              ),
+              (
+                  is_true("BUILD_LINUX_ARM64"),
+                  {
+                      "platform": "linux-arm64",
+                      "runner": "ubuntu-22.04-arm",
+                      "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
+                  },
+              ),
+              (
+                  is_true("BUILD_DARWIN_ARM64"),
+                  {
+                      "platform": "darwin-arm64",
+                      "runner": "macos-15",
+                      "nextpnr_bin": "nextpnr-src/build/nextpnr-himbaechel",
+                  },
+              ),
           ]
-          selected = os.environ["INPUT_PLATFORMS"].strip()
-          if selected == "all":
-              include = all_targets
-          else:
-              include = [t for t in all_targets if t["platform"] == selected]
+          include = [target for enabled, target in all_targets if enabled]
           if not include:
-              raise SystemExit(f"No matching target for platforms={selected!r}")
+              raise SystemExit("At least one target platform must be enabled.")
 
           matrix_json = json.dumps({"include": include})
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
