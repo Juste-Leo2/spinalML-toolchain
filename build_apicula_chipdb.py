@@ -179,10 +179,11 @@ def main() -> int:
 
     download_and_extract_gowin_data(args.gowin_image, args.gowin_tag, gowin_dir)
 
-    print(f"[apicula] Building {len(DEVICES)} chipdbs with {args.jobs} workers...")
+    python_exe = Path(os.path.abspath(args.python))
+    print(f"[apicula] Building {len(DEVICES)} chipdbs with {args.jobs} workers using {python_exe}...")
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futs = {
-            pool.submit(build_one, args.python.resolve(), gowin_dir, out_dir, dev): dev
+            pool.submit(build_one, python_exe, gowin_dir, out_dir, dev): dev
             for dev in DEVICES
         }
         for fut in concurrent.futures.as_completed(futs):
